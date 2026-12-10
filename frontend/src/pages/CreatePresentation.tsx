@@ -46,25 +46,67 @@ export function CreatePresentation() {
   const [availableTemplates, setAvailableTemplates] = useState<TemplateMimicConfig[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("");
   const [generationMode, setGenerationMode] = useState<"default" | "template">("default");
+  const [isUploadingTemplate, setIsUploadingTemplate] = useState<boolean>(false);
+  const [templatesError, setTemplatesError] = useState<string | null>(null);
 
   const dirInputRef = useRef<HTMLInputElement>(null);
   const zipInputRef = useRef<HTMLInputElement>(null);
   const excelInputRef = useRef<HTMLInputElement>(null);
+  const templateUploadInputRef = useRef<HTMLInputElement>(null);
+
+  const loadAvailableTemplates = async (preferredId?: string) => {
+    setTemplatesError(null);
+    try {
+      const res = await fetch(resolveApiUrl("/api/templates/mimic"));
+      if (!res.ok) {
+        throw new Error(`Failed to load templates (Status: ${res.status})`);
+      }
+      const data = await res.json();
+      if (Array.isArray(data)) {
+        setAvailableTemplates(data);
+        if (data.length > 0) {
+          const savedId = preferredId || localStorage.getItem("kone_selected_template_id");
+          const matched = savedId ? data.find((t: TemplateMimicConfig) => t.template_id === savedId) : undefined;
+          const chosenId = matched ? matched.template_id : data[0].template_id;
+          setSelectedTemplateId(chosenId);
+          localStorage.setItem("kone_selected_template_id", chosenId);
+        }
+      }
+    } catch (err: any) {
+      setTemplatesError(formatUserError(err, "Unable to load saved templates."));
+    }
+  };
 
   useEffect(() => {
-    // Load available Template Mimic configurations
-    fetch(resolveApiUrl("/api/templates/mimic"))
-      .then((res) => res.json())
-      .then((data) => {
-        if (Array.isArray(data)) {
-          setAvailableTemplates(data);
-          if (data.length > 0) {
-            setSelectedTemplateId(data[0].template_id);
-          }
-        }
-      })
-      .catch(() => {});
+    loadAvailableTemplates();
   }, []);
+
+  const handleInlineTemplateUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (!e.target.files || !e.target.files[0]) return;
+    const file = e.target.files[0];
+    setIsUploadingTemplate(true);
+    setTemplatesError(null);
+    setErrorMsg(null);
+    const formData = new FormData();
+    formData.append("file", file);
+    try {
+      const res = await fetch(resolveApiUrl("/api/templates/mimic/upload"), {
+        method: "POST",
+        body: formData,
+      });
+      const data = await parseJsonResponse(res, "Failed to analyze template");
+      if (!res.ok) {
+        throw new Error(data.detail || "Template upload failed.");
+      }
+      setGenerationMode("template");
+      await loadAvailableTemplates(data.template_id);
+    } catch (err: any) {
+      setTemplatesError(formatUserError(err, "Failed to upload and analyze template."));
+    } finally {
+      setIsUploadingTemplate(false);
+      if (templateUploadInputRef.current) templateUploadInputRef.current.value = "";
+    }
+  };
 
   const handleDirectorySelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files) {
@@ -200,6 +242,10 @@ export function CreatePresentation() {
 
   const handlePreviewPresentation = async () => {
     if (!session) return;
+    if (generationMode === "template" && !selectedTemplateId) {
+      setErrorMsg("Please upload or select a Master Template before previewing in Template Mimic Mode.");
+      return;
+    }
     setIsProcessing(true);
     setErrorMsg(null);
     setGenerationResult(null);
@@ -223,6 +269,10 @@ export function CreatePresentation() {
 
   const handleGeneratePresentation = async () => {
     if (!session) return;
+    if (generationMode === "template" && !selectedTemplateId) {
+      setErrorMsg("Please upload or select a Master Template before exporting in Template Mimic Mode.");
+      return;
+    }
     setIsProcessing(true);
     setErrorMsg(null);
     try {
@@ -674,7 +724,6 @@ export function CreatePresentation() {
                   value="template"
                   checked={generationMode === "template"}
                   onChange={() => setGenerationMode("template")}
-                  disabled={availableTemplates.length === 0}
                   className="mt-1 text-blue-600"
                 />
                 <div className="w-full">
@@ -685,31 +734,80 @@ export function CreatePresentation() {
                         {availableTemplates.length} Available
                       </span>
                     ) : (
-                      <span className="text-[10px] text-gray-400">None Analyzed Yet</span>
+                      <span className="text-[10px] text-amber-600 font-medium">Upload Required</span>
                     )}
                   </div>
                   <div className="text-xs text-gray-500 mt-1">
                     Inherit visual styles, typography, card shapes, and background from an uploaded master template.
                   </div>
 
-                  {generationMode === "template" && availableTemplates.length > 0 && (
+                  {templatesError && (
+                    <div className="mt-2 p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">
+                      {templatesError}
+                    </div>
+                  )}
+
+                  {generationMode === "template" && (
                     <div className="mt-3 space-y-2">
-                      <div>
-                        <label className="block text-xs font-medium text-gray-700 mb-1">
-                          Select Master Template:
-                        </label>
-                        <select
-                          value={selectedTemplateId}
-                          onChange={(e) => setSelectedTemplateId(e.target.value)}
-                          className="w-full text-xs border rounded p-1.5 bg-white text-gray-800"
-                        >
-                          {availableTemplates.map((t) => (
-                            <option key={t.template_id} value={t.template_id}>
-                              {t.name} ({t.aspect_ratio}, {t.slide_count} slides)
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                      <input
+                        type="file"
+                        ref={templateUploadInputRef}
+                        onChange={handleInlineTemplateUpload}
+                        accept=".pptx"
+                        className="hidden"
+                      />
+
+                      {availableTemplates.length > 0 ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="block text-xs font-medium text-gray-700">
+                              Select Master Template:
+                            </label>
+                            <button
+                              type="button"
+                              disabled={isUploadingTemplate}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                templateUploadInputRef.current?.click();
+                              }}
+                              className="text-[11px] font-semibold text-blue-600 hover:underline disabled:opacity-50"
+                            >
+                              {isUploadingTemplate ? "Analyzing..." : "+ Upload New PPTX"}
+                            </button>
+                          </div>
+                          <select
+                            value={selectedTemplateId}
+                            onChange={(e) => {
+                              setSelectedTemplateId(e.target.value);
+                              localStorage.setItem("kone_selected_template_id", e.target.value);
+                            }}
+                            className="w-full text-xs border rounded p-1.5 bg-white text-gray-800"
+                          >
+                            {availableTemplates.map((t) => (
+                              <option key={t.template_id} value={t.template_id}>
+                                {t.name} ({t.aspect_ratio}, {t.slide_count} slides)
+                              </option>
+                            ))}
+                          </select>
+                        </>
+                      ) : (
+                        <div className="p-3 rounded border border-dashed border-blue-300 bg-white text-center space-y-2">
+                          <p className="text-xs text-gray-600">
+                            No saved templates found. Upload a master PowerPoint (.pptx) to analyze and use it right here.
+                          </p>
+                          <button
+                            type="button"
+                            disabled={isUploadingTemplate}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              templateUploadInputRef.current?.click();
+                            }}
+                            className="px-3 py-1.5 rounded bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            {isUploadingTemplate ? "Analyzing Master PPTX..." : "Upload Master PPTX"}
+                          </button>
+                        </div>
+                      )}
 
                       {/* Template Layout Summary */}
                       {availableTemplates.find((t) => t.template_id === selectedTemplateId) && (

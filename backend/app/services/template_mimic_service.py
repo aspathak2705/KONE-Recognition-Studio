@@ -640,15 +640,23 @@ class TemplateMimicService:
             raise ValueError(f"Slide index {slide_index} out of range.")
 
         slide = config.slides[slide_index]
-        if layout_role:
-            slide.layout_role = layout_role
+        if layout_role is not None:
+            cleaned_role = layout_role.strip().upper()
+            if cleaned_role and cleaned_role not in {"COVER", "CONTENT", "CLOSING"}:
+                raise ValueError(f"Invalid layout_role '{layout_role}'. Must be COVER, CONTENT, or CLOSING.")
+            slide.layout_role = cleaned_role or None
 
-        if field_mappings:
-            for cluster in slide.content_clusters:
-                cluster.field_mappings.update(field_mappings)
-            for elem in slide.elements:
-                if elem.element_id in field_mappings:
-                    elem.target_field = field_mappings[elem.element_id]
+        if field_mappings is not None:
+            for k, v in field_mappings.items():
+                cleaned_val = v.strip() if isinstance(v, str) else ""
+                for cluster in slide.content_clusters:
+                    if cleaned_val:
+                        cluster.field_mappings[k] = cleaned_val
+                    else:
+                        cluster.field_mappings.pop(k, None)
+                for elem in slide.elements:
+                    if elem.element_id == k:
+                        elem.target_field = cleaned_val or None
 
         config.updated_at = datetime.datetime.utcnow().isoformat()
         config_path = cls.get_template_storage_dir(template_id) / "config.json"
