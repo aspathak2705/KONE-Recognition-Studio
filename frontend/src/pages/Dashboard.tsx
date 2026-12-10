@@ -7,8 +7,11 @@ interface DashboardProps {
   onNavigateToCreate: () => void;
 }
 
+const HISTORY_PAGE_SIZE = 5;
+
 export function Dashboard({ onNavigateToCreate }: DashboardProps) {
   const [history, setHistory] = useState<PresentationHistoryItem[]>([]);
+  const [currentPage, setCurrentPage] = useState<number>(1);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [previewItem, setPreviewItem] = useState<PresentationHistoryItem | null>(null);
@@ -23,6 +26,7 @@ export function Dashboard({ onNavigateToCreate }: DashboardProps) {
       }
       const data: PresentationHistoryResponse = await res.json();
       setHistory(data.items || []);
+      setCurrentPage(1);
     } catch (err: any) {
       setErrorMsg(err.message || "Failed to load presentation history.");
     } finally {
@@ -145,9 +149,17 @@ export function Dashboard({ onNavigateToCreate }: DashboardProps) {
         )}
 
         {/* Presentations List */}
-        {!isLoading && !errorMsg && history.length > 0 && (
+        {!isLoading && !errorMsg && history.length > 0 && (() => {
+          const totalPages = Math.max(1, Math.ceil(history.length / HISTORY_PAGE_SIZE));
+          const safePage = Math.min(currentPage, totalPages);
+          const paginatedHistory = history.slice(
+            (safePage - 1) * HISTORY_PAGE_SIZE,
+            safePage * HISTORY_PAGE_SIZE
+          );
+          return (
+          <div className="space-y-4">
           <div className="grid grid-cols-1 gap-4">
-            {history.map((item) => (
+            {paginatedHistory.map((item) => (
               <div
                 key={item.generation_id}
                 className="rounded-lg border border-border bg-card p-5 shadow-xs hover:border-primary/40 transition-all flex flex-col md:flex-row md:items-center justify-between gap-4"
@@ -208,7 +220,36 @@ export function Dashboard({ onNavigateToCreate }: DashboardProps) {
               </div>
             ))}
           </div>
-        )}
+
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between pt-2 border-t border-border text-xs text-muted-foreground">
+              <span>
+                Showing {(safePage - 1) * HISTORY_PAGE_SIZE + 1}–{Math.min(safePage * HISTORY_PAGE_SIZE, history.length)} of {history.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={safePage <= 1}
+                  className="px-3 py-1.5 rounded border border-border bg-card text-foreground font-medium hover:bg-muted/50 disabled:opacity-40 cursor-pointer"
+                >
+                  Previous
+                </button>
+                <span className="font-medium text-foreground">
+                  Page {safePage} of {totalPages}
+                </span>
+                <button
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={safePage >= totalPages}
+                  className="px-3 py-1.5 rounded border border-border bg-card text-foreground font-medium hover:bg-muted/50 disabled:opacity-40 cursor-pointer"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+          </div>
+          );
+        })()}
       </div>
 
       {/* Modal Preview Dialog */}
