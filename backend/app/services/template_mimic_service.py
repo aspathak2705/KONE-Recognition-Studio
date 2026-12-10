@@ -65,6 +65,8 @@ class TemplateMimicService:
 
         template_id = uuid.uuid4().hex
         template_dir = cls.get_template_storage_dir(template_id)
+        assets_dir = template_dir / "assets"
+        assets_dir.mkdir(parents=True, exist_ok=True)
         raw_pptx_path = template_dir / f"master_{template_id}.pptx"
 
         # Save raw template binary
@@ -96,11 +98,17 @@ class TemplateMimicService:
             elements: List[VisualElementConfig] = []
             shape_idx = 0
 
+            bg_color_rgb, bg_image_path = cls._extract_slide_background(slide, assets_dir, slide_idx)
+            if bg_color_rgb:
+                all_colors[bg_color_rgb] += 1
+
             for shape in slide.shapes:
-                elem = cls._analyze_shape(shape, slide_idx, shape_idx)
+                elem = cls._analyze_shape(shape, slide_idx, shape_idx, assets_dir=assets_dir)
                 if elem:
                     elements.append(elem)
                     shape_idx += 1
+                    if elem.unsupported_reason:
+                        warnings.append(f"Slide {slide_idx + 1} '{elem.shape_name}': {elem.unsupported_reason}")
                     if elem.text_style and elem.text_style.color_rgb:
                         all_colors[elem.text_style.color_rgb] += 1
                     if elem.text_style and elem.text_style.font_name:
@@ -118,6 +126,8 @@ class TemplateMimicService:
                 slide_index=slide_idx,
                 slide_width_in=slide_width_in,
                 slide_height_in=slide_height_in,
+                background_color_rgb=bg_color_rgb,
+                background_image_path=bg_image_path,
                 elements=elements,
                 content_clusters=clusters,
                 is_suitable_for_content=len(clusters) > 0 or any(e.role in (RoleCandidate.REPLACEABLE_TEXT, RoleCandidate.REPLACEABLE_IMAGE) for e in elements),
@@ -180,7 +190,63 @@ class TemplateMimicService:
         return config
 
     @classmethod
-    def _analyze_shape(cls, shape, slide_idx: int, shape_idx: int) -> Optional[VisualElementConfig]:
+    def _extract_slide_background(
+        cls, slide, assets_dir: Path, slide_idx: int
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """
+        Extracts solid background color or background image from slide, layout, or master.
+        """
+        bg_color_rgb: Optional[str] = None
+        bg_image_path: Optional[str] = None
+
+        # 1. Check solid background fill (slide -> layout -> master)
+        sources = [slide]
+        if getattr(slide, "follow_master_background", True):
+            if hasattr(slide, "slide_layout") and slide.slide_layout is not None:
+                sources.append(slide.slide_layout)
+                if hasattr(slide.slide_layout, "slide_master") and slide.slide_layout.slide_master is not None:
+                    sources.append(slide.slide_layout.slide_master)
+
+        for src in sources:
+            try:
+                bg = getattr(src, "background", None)
+                if bg and bg.fill and bg.fill.type == 1:  # Solid fill
+                    hex_c = _rgb_to_hex(getattr(bg.fill.fore_color, "rgb", None))
+                    if hex_c:
+                        bg_color_rgb = hex_c
+                        break
+            except Exception:
+                pass
+
+        # 2. Check background blip image in XML (slide -> layout -> master)
+        r_ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+        a_ns = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+        p_ns = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
+        for src in sources:
+            try:
+                el = src._element
+                bg_pr = el.find(f".//{p_ns}bg/{p_ns}bgPr")
+                if bg_pr is not None:
+                    blip = bg_pr.find(f".//{a_ns}blipFill/{a_ns}blip")
+                    if blip is not None:
+                        r_id = blip.get(r_ns)
+                        if r_id and r_id in src.part.related_parts:
+                            img_part = src.part.related_parts[r_id]
+                            ext = getattr(img_part, "ext", None) or "png"
+                            out_path = assets_dir / f"bg_s{slide_idx}.{ext}"
+                            with open(out_path, "wb") as f:
+                                f.write(img_part.blob)
+                            bg_image_path = str(out_path)
+                            break
+            except Exception:
+                pass
+
+        return bg_color_rgb, bg_image_path
+
+    @classmethod
+    def _analyze_shape(
+        cls, shape, slide_idx: int, shape_idx: int, assets_dir: Optional[Path] = None
+    ) -> Optional[VisualElementConfig]:
         left = _emu_to_inch(getattr(shape, "left", 0))
         top = _emu_to_inch(getattr(shape, "top", 0))
         width = _emu_to_inch(getattr(shape, "width", 0))
@@ -189,13 +255,20 @@ class TemplateMimicService:
         element_id = f"s{slide_idx}_e{shape_idx}_{shape.shape_id if hasattr(shape, 'shape_id') else uuid.uuid4().hex[:6]}"
         shape_name = shape.name or f"Shape_{shape_idx}"
         shape_type_enum = getattr(shape, "shape_type", None)
+        rotation = round(float(getattr(shape, "rotation", 0.0) or 0.0), 2)
 
         element_type = ElementType.UNKNOWN
         capabilities = [ElementCapability.IMMUTABLE]
         text_sample = None
+        full_text = None
         text_style = None
         fill_hex = None
         line_hex = None
+        line_width_pt = None
+        auto_shape_type = None
+        is_line = False
+        image_asset_path = None
+        unsupported_reason = None
 
         # Inspect Shape Fill
         try:
@@ -208,6 +281,15 @@ class TemplateMimicService:
         try:
             if hasattr(shape, "line") and shape.line:
                 line_hex = _rgb_to_hex(getattr(shape.line.color, "rgb", None))
+                if getattr(shape.line, "width", None):
+                    line_width_pt = round(float(shape.line.width.pt), 2)
+        except Exception:
+            pass
+
+        # Inspect AutoShape type
+        try:
+            if shape_type_enum == MSO_SHAPE_TYPE.AUTO_SHAPE and hasattr(shape, "auto_shape_type"):
+                auto_shape_type = shape.auto_shape_type.name
         except Exception:
             pass
 
@@ -215,6 +297,15 @@ class TemplateMimicService:
         if shape_type_enum == MSO_SHAPE_TYPE.PICTURE:
             element_type = ElementType.IMAGE
             capabilities = [ElementCapability.IMAGE_REPLACE, ElementCapability.STYLE_SOURCE]
+            if assets_dir is not None:
+                try:
+                    ext = shape.image.ext or "png"
+                    asset_file = assets_dir / f"s{slide_idx}_e{shape_idx}_{getattr(shape, 'shape_id', shape_idx)}.{ext}"
+                    with open(asset_file, "wb") as f:
+                        f.write(shape.image.blob)
+                    image_asset_path = str(asset_file)
+                except Exception:
+                    pass
             # Small heuristic: Is this picture large enough to be an avatar/photo frame or just a tiny icon?
             role = RoleCandidate.REPLACEABLE_IMAGE if (width >= 0.8 and height >= 0.8) else RoleCandidate.STATIC
             return VisualElementConfig(
@@ -226,11 +317,61 @@ class TemplateMimicService:
                 top_in=top,
                 width_in=width,
                 height_in=height,
+                rotation=rotation,
                 fill_color_rgb=fill_hex,
                 line_color_rgb=line_hex,
+                line_width_pt=line_width_pt,
+                image_asset_path=image_asset_path,
                 role=role,
                 capabilities=capabilities,
                 confidence_score=0.7 if role == RoleCandidate.REPLACEABLE_IMAGE else 0.4,
+            )
+
+        # Check Line / Connector
+        if shape_type_enum == MSO_SHAPE_TYPE.LINE:
+            is_line = True
+            return VisualElementConfig(
+                element_id=element_id,
+                original_shape_id=getattr(shape, "shape_id", None),
+                shape_name=shape_name,
+                element_type=ElementType.SHAPE,
+                left_in=left,
+                top_in=top,
+                width_in=width,
+                height_in=height,
+                rotation=rotation,
+                line_color_rgb=line_hex,
+                line_width_pt=line_width_pt,
+                is_line=True,
+                role=RoleCandidate.STATIC,
+                capabilities=[ElementCapability.STYLE_SOURCE, ElementCapability.IMMUTABLE],
+                confidence_score=0.85,
+            )
+
+        # Check Unsupported Complex Shapes (Charts, SmartArt, OLE, Media)
+        unsupported_types = {
+            getattr(MSO_SHAPE_TYPE, "CHART", None): "Chart",
+            getattr(MSO_SHAPE_TYPE, "EMBEDDED_OLE_OBJECT", None): "Embedded OLE Object",
+            getattr(MSO_SHAPE_TYPE, "LINKED_OLE_OBJECT", None): "Linked OLE Object",
+            getattr(MSO_SHAPE_TYPE, "MEDIA", None): "Media",
+            getattr(MSO_SHAPE_TYPE, "IGX_GRAPHIC", None): "SmartArt Graphic",
+        }
+        if shape_type_enum in unsupported_types and shape_type_enum is not None:
+            unsupported_reason = f"{unsupported_types[shape_type_enum]} elements cannot be natively cloned by python-pptx."
+            return VisualElementConfig(
+                element_id=element_id,
+                original_shape_id=getattr(shape, "shape_id", None),
+                shape_name=shape_name,
+                element_type=ElementType.UNKNOWN,
+                left_in=left,
+                top_in=top,
+                width_in=width,
+                height_in=height,
+                rotation=rotation,
+                role=RoleCandidate.STATIC,
+                capabilities=[ElementCapability.IMMUTABLE],
+                confidence_score=0.5,
+                unsupported_reason=unsupported_reason,
             )
 
         # Check Text Frame (only if shape has text or is a pure text box / placeholder)
@@ -239,6 +380,7 @@ class TemplateMimicService:
             # If shape is a geometry shape without text (e.g. background/card rectangle), treat as SHAPE container
             if text_val or shape_type_enum in (MSO_SHAPE_TYPE.TEXT_BOX, 14):
                 element_type = ElementType.TEXT
+                full_text = text_val if text_val else None
                 text_sample = text_val[:100] if text_val else None
 
                 # Extract font/style of first paragraph/run
@@ -306,9 +448,13 @@ class TemplateMimicService:
                     top_in=top,
                     width_in=width,
                     height_in=height,
+                    rotation=rotation,
+                    auto_shape_type=auto_shape_type,
                     fill_color_rgb=fill_hex,
                     line_color_rgb=line_hex,
+                    line_width_pt=line_width_pt,
                     text_sample=text_sample,
+                    full_text=full_text,
                     text_style=text_style,
                     role=role,
                     capabilities=capabilities,
@@ -330,8 +476,11 @@ class TemplateMimicService:
             top_in=top,
             width_in=width,
             height_in=height,
+            rotation=rotation,
+            auto_shape_type=auto_shape_type,
             fill_color_rgb=fill_hex,
             line_color_rgb=line_hex,
+            line_width_pt=line_width_pt,
             role=role,
             capabilities=[ElementCapability.STYLE_SOURCE],
             confidence_score=0.5,
@@ -472,7 +621,7 @@ class TemplateMimicService:
 
         # Save update atomically
         config_path = cls.get_template_storage_dir(template_id) / "config.json"
-        atomic_write_json(config_path, config.dict())
+        atomic_write_json(config_path, config.model_dump())
         return config
 
     @classmethod
@@ -503,7 +652,5 @@ class TemplateMimicService:
 
         config.updated_at = datetime.datetime.utcnow().isoformat()
         config_path = cls.get_template_storage_dir(template_id) / "config.json"
-        atomic_write_json(config_path, config.dict())
-        return config
         atomic_write_json(config_path, config.model_dump())
         return config

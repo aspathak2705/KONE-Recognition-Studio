@@ -54,8 +54,14 @@ class VisualElementConfig(BaseModel):
     line_color_rgb: Optional[str] = None
     line_width_pt: Optional[float] = None
     opacity: Optional[float] = 1.0
+    rotation: float = 0.0
+    auto_shape_type: Optional[str] = None
+    is_line: bool = False
+    image_asset_path: Optional[str] = None
     text_sample: Optional[str] = None
+    full_text: Optional[str] = None
     text_style: Optional[TextStyleInfo] = None
+    unsupported_reason: Optional[str] = None
     
     # Mimic Role Decision
     role: RoleCandidate = RoleCandidate.UNCONFIGURED

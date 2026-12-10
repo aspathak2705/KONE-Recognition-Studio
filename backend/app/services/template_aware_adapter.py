@@ -15,7 +15,7 @@ from pptx import Presentation
 from pptx.util import Inches, Pt
 from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN
-from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.shapes import MSO_SHAPE, MSO_CONNECTOR
 
 from app.core.config import settings
 from app.services.file_storage import atomic_write_json
@@ -46,6 +46,27 @@ def _hex_to_rgb(hex_code: Optional[str]) -> Optional[RGBColor]:
         except ValueError:
             return None
     return None
+
+
+def _parse_alignment(align_str: Optional[str]) -> Optional[PP_ALIGN]:
+    if not align_str:
+        return None
+    upper = align_str.upper()
+    if "CENTER" in upper:
+        return PP_ALIGN.CENTER
+    if "RIGHT" in upper:
+        return PP_ALIGN.RIGHT
+    if "JUSTIFY" in upper:
+        return PP_ALIGN.JUSTIFY
+    if "LEFT" in upper:
+        return PP_ALIGN.LEFT
+    return None
+
+
+def _resolve_mso_shape(auto_shape_name: Optional[str]) -> MSO_SHAPE:
+    if auto_shape_name and hasattr(MSO_SHAPE, auto_shape_name):
+        return getattr(MSO_SHAPE, auto_shape_name)
+    return MSO_SHAPE.RECTANGLE
 
 
 class TemplateAwareAdapter:
@@ -83,7 +104,6 @@ class TemplateAwareAdapter:
             raise ValueError(f"Master template file not found on disk: {master_path}")
 
         generation_id = uuid.uuid4().hex
-        out_prs = Presentation(str(master_path))
 
         # Classify available template slides into structural roles:
         # Cover (usually slide 0 if multiple slides), Content (repeating layout), Closing
@@ -241,6 +261,33 @@ class TemplateAwareAdapter:
         return content_idx, cover_idx, closing_idx
 
     @classmethod
+    def _apply_slide_background(
+        cls,
+        slide,
+        layout_cfg: SlideLayoutConfig,
+        slide_w_in: float,
+        slide_h_in: float,
+    ):
+        if layout_cfg.background_image_path and Path(layout_cfg.background_image_path).exists():
+            try:
+                slide.shapes.add_picture(
+                    layout_cfg.background_image_path,
+                    Inches(0),
+                    Inches(0),
+                    width=Inches(slide_w_in),
+                    height=Inches(slide_h_in),
+                )
+                return
+            except Exception:
+                pass
+
+        if layout_cfg.background_color_rgb:
+            bg_rgb = _hex_to_rgb(layout_cfg.background_color_rgb)
+            if bg_rgb:
+                slide.background.fill.solid()
+                slide.background.fill.fore_color.rgb = bg_rgb
+
+    @classmethod
     def _render_cover_slide(
         cls,
         prs: Presentation,
@@ -250,32 +297,51 @@ class TemplateAwareAdapter:
         total_employees: int,
     ):
         slide = prs.slides.add_slide(layout)
+        cls._apply_slide_background(slide, layout_cfg, tpl_cfg.slide_width_in, tpl_cfg.slide_height_in)
         primary_color = _hex_to_rgb(tpl_cfg.theme.primary_color_rgb) or RGBColor(0, 47, 108)
         font_name = tpl_cfg.theme.primary_font or "Segoe UI"
+        cover_context = {
+            "total_records": str(total_employees),
+            "record_count": str(total_employees),
+        }
 
         for elem in layout_cfg.elements:
             if elem.role == RoleCandidate.STATIC:
                 cls._render_static_element(slide, elem, tpl_cfg)
             elif elem.role == RoleCandidate.REPLACEABLE_TEXT:
-                # Replace with presentation title / subtitle without hardcoding
-                text_to_display = elem.text_sample or "Recognition Studio"
-                # If element appears to be a large title
-                if elem.text_style and (elem.text_style.font_size_pt or 0) >= 24:
-                    text_to_display = "ANNUAL EMPLOYEE RECOGNITION"
-                elif elem.text_style and (elem.text_style.font_size_pt or 0) < 24:
-                    text_to_display = f"Honoring Excellence • {total_employees} Honorees"
+                mapped_val = None
+                if elem.target_field:
+                    mapped_val = cover_context.get(elem.target_field)
+                text_to_display = (
+                    mapped_val
+                    if mapped_val is not None
+                    else (elem.full_text if elem.full_text is not None else (elem.text_sample or ""))
+                )
+                if not text_to_display:
+                    continue
 
                 tb = slide.shapes.add_textbox(
                     Inches(elem.left_in), Inches(elem.top_in), Inches(elem.width_in), Inches(elem.height_in)
                 )
+                if elem.rotation:
+                    tb.rotation = elem.rotation
                 tf = tb.text_frame
                 tf.word_wrap = True
-                p = tf.paragraphs[0]
-                p.text = text_to_display
-                p.font.name = (elem.text_style and elem.text_style.font_name) or font_name
-                p.font.size = Pt((elem.text_style and elem.text_style.font_size_pt) or 32)
-                p.font.bold = True
-                p.font.color.rgb = _hex_to_rgb(elem.text_style and elem.text_style.color_rgb) or primary_color
+                lines = text_to_display.split("\n")
+                for idx, line_txt in enumerate(lines):
+                    p = tf.paragraphs[0] if idx == 0 else tf.add_paragraph()
+                    p.text = line_txt
+                    p.font.name = (elem.text_style and elem.text_style.font_name) or font_name
+                    p.font.size = Pt((elem.text_style and elem.text_style.font_size_pt) or 32)
+                    p.font.bold = elem.text_style.bold if (elem.text_style and elem.text_style.bold is not None) else True
+                    if elem.text_style and elem.text_style.italic is not None:
+                        p.font.italic = elem.text_style.italic
+                    align = _parse_alignment(elem.text_style.alignment if elem.text_style else None)
+                    if align is not None:
+                        p.alignment = align
+                    p.font.color.rgb = _hex_to_rgb(elem.text_style and elem.text_style.color_rgb) or primary_color
+            elif elem.role == RoleCandidate.REPLACEABLE_IMAGE:
+                cls._render_static_element(slide, elem, tpl_cfg)
 
     @classmethod
     def _render_closing_slide(
@@ -286,11 +352,9 @@ class TemplateAwareAdapter:
         tpl_cfg: TemplateMimicConfig,
     ):
         slide = prs.slides.add_slide(layout)
+        cls._apply_slide_background(slide, layout_cfg, tpl_cfg.slide_width_in, tpl_cfg.slide_height_in)
         for elem in layout_cfg.elements:
-            if elem.role == RoleCandidate.STATIC:
-                cls._render_static_element(slide, elem, tpl_cfg)
-            else:
-                cls._render_static_element(slide, elem, tpl_cfg)
+            cls._render_static_element(slide, elem, tpl_cfg)
 
     @classmethod
     def _render_group_slides(
@@ -314,8 +378,9 @@ class TemplateAwareAdapter:
             curr_emp_idx += count_on_slide
 
             slide = prs.slides.add_slide(layout)
+            cls._apply_slide_background(slide, layout_cfg, template_config.slide_width_in, template_config.slide_height_in)
 
-            # 1. Render all static visual elements (headers, borders, backgrounds)
+            # 1. Render all static visual elements (headers, borders, backgrounds, logos)
             for elem in layout_cfg.elements:
                 if elem.role == RoleCandidate.STATIC:
                     # Check if this static element is a category title candidate (near top of slide)
@@ -387,14 +452,45 @@ class TemplateAwareAdapter:
         elem: VisualElementConfig,
         template_config: TemplateMimicConfig,
     ):
+        if elem.element_type == ElementType.IMAGE:
+            if elem.image_asset_path and Path(elem.image_asset_path).exists():
+                pic = slide.shapes.add_picture(
+                    elem.image_asset_path,
+                    Inches(elem.left_in),
+                    Inches(elem.top_in),
+                    width=Inches(elem.width_in),
+                    height=Inches(elem.height_in),
+                )
+                if elem.rotation:
+                    pic.rotation = elem.rotation
+            return
+
         if elem.element_type == ElementType.SHAPE:
+            if elem.is_line:
+                conn = slide.shapes.add_connector(
+                    MSO_CONNECTOR.STRAIGHT,
+                    Inches(elem.left_in),
+                    Inches(elem.top_in),
+                    Inches(elem.left_in + elem.width_in),
+                    Inches(elem.top_in + elem.height_in),
+                )
+                line_color = _hex_to_rgb(elem.line_color_rgb)
+                if line_color:
+                    conn.line.color.rgb = line_color
+                if elem.line_width_pt:
+                    conn.line.width = Pt(elem.line_width_pt)
+                return
+
+            mso_shape = _resolve_mso_shape(elem.auto_shape_type)
             shape = slide.shapes.add_shape(
-                MSO_SHAPE.RECTANGLE,
+                mso_shape,
                 Inches(elem.left_in),
                 Inches(elem.top_in),
                 Inches(elem.width_in),
                 Inches(elem.height_in),
             )
+            if elem.rotation:
+                shape.rotation = elem.rotation
             fill_color = _hex_to_rgb(elem.fill_color_rgb)
             if fill_color:
                 shape.fill.solid()
@@ -410,24 +506,36 @@ class TemplateAwareAdapter:
             else:
                 shape.line.fill.background()
 
-        elif elem.element_type == ElementType.TEXT and elem.text_sample:
+        elif elem.element_type == ElementType.TEXT:
+            text_content = elem.full_text if elem.full_text is not None else elem.text_sample
+            if not text_content:
+                return
             tb = slide.shapes.add_textbox(
                 Inches(elem.left_in), Inches(elem.top_in), Inches(elem.width_in), Inches(elem.height_in)
             )
+            if elem.rotation:
+                tb.rotation = elem.rotation
             tf = tb.text_frame
             tf.word_wrap = True
-            p = tf.paragraphs[0]
-            p.text = elem.text_sample
-            if elem.text_style:
-                if elem.text_style.font_name:
-                    p.font.name = elem.text_style.font_name
-                if elem.text_style.font_size_pt:
-                    p.font.size = Pt(elem.text_style.font_size_pt)
-                if elem.text_style.bold is not None:
-                    p.font.bold = elem.text_style.bold
-                font_rgb = _hex_to_rgb(elem.text_style.color_rgb)
-                if font_rgb:
-                    p.font.color.rgb = font_rgb
+            lines = text_content.split("\n")
+            for idx, line_txt in enumerate(lines):
+                p = tf.paragraphs[0] if idx == 0 else tf.add_paragraph()
+                p.text = line_txt
+                if elem.text_style:
+                    if elem.text_style.font_name:
+                        p.font.name = elem.text_style.font_name
+                    if elem.text_style.font_size_pt:
+                        p.font.size = Pt(elem.text_style.font_size_pt)
+                    if elem.text_style.bold is not None:
+                        p.font.bold = elem.text_style.bold
+                    if elem.text_style.italic is not None:
+                        p.font.italic = elem.text_style.italic
+                    align = _parse_alignment(elem.text_style.alignment)
+                    if align is not None:
+                        p.alignment = align
+                    font_rgb = _hex_to_rgb(elem.text_style.color_rgb)
+                    if font_rgb:
+                        p.font.color.rgb = font_rgb
 
     @classmethod
     def _render_cluster_card(
@@ -464,18 +572,20 @@ class TemplateAwareAdapter:
         # 1. Render container card box
         if container_elem:
             shape = slide.shapes.add_shape(
-                MSO_SHAPE.RECTANGLE,
+                _resolve_mso_shape(container_elem.auto_shape_type),
                 Inches(container_elem.left_in),
                 Inches(container_elem.top_in),
                 Inches(container_elem.width_in),
                 Inches(container_elem.height_in),
             )
+            if container_elem.rotation:
+                shape.rotation = container_elem.rotation
             fill_color = _hex_to_rgb(container_elem.fill_color_rgb) or RGBColor(248, 250, 252)
             shape.fill.solid()
             shape.fill.fore_color.rgb = fill_color
             line_color = _hex_to_rgb(container_elem.line_color_rgb) or RGBColor(226, 232, 240)
             shape.line.color.rgb = line_color
-            shape.line.width = Pt(1.0)
+            shape.line.width = Pt(container_elem.line_width_pt or 1.0)
         else:
             # Bounding box fallback
             bx, by, bw, bh = cluster.bounding_box_in
