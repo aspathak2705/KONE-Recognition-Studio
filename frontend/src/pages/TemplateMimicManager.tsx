@@ -17,8 +17,7 @@ import {
   VisualElementConfig,
   RoleCandidate,
 } from "../types/template_mimic";
-
-const API_BASE = "http://127.0.0.1:8000";
+import { resolveApiUrl } from "../config/api";
 
 export function TemplateMimicManager() {
   const [selectedTemplate, setSelectedTemplate] = useState<TemplateMimicConfig | null>(null);
@@ -30,7 +29,7 @@ export function TemplateMimicManager() {
 
   const fetchTemplates = async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/templates/mimic`);
+      const res = await fetch(resolveApiUrl("/api/templates/mimic"));
       if (res.ok) {
         const data = await res.json();
         if (data.length > 0 && !selectedTemplate) {
@@ -56,7 +55,7 @@ export function TemplateMimicManager() {
     formData.append("file", file);
 
     try {
-      const res = await fetch(`${API_BASE}/api/templates/mimic/upload`, {
+      const res = await fetch(resolveApiUrl("/api/templates/mimic/upload"), {
         method: "POST",
         body: formData,
       });
@@ -79,7 +78,7 @@ export function TemplateMimicManager() {
   const handleRoleUpdate = async (elemId: string, newRole: RoleCandidate) => {
     if (!selectedTemplate) return;
     try {
-      const res = await fetch(`${API_BASE}/api/templates/mimic/${selectedTemplate.template_id}/role`, {
+      const res = await fetch(resolveApiUrl(`/api/templates/mimic/${selectedTemplate.template_id}/role`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

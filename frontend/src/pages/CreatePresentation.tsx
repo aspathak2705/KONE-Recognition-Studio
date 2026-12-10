@@ -5,19 +5,26 @@ import {
 } from "../types/photo_matching";
 import { AwardGroup, DynamicGenerationResponse } from "../types/dynamic_presentation";
 import { TemplateMimicConfig } from "../types/template_mimic";
-
-const API_BASE = "http://127.0.0.1:8000";
+import { resolveApiUrl } from "../config/api";
 
 async function parseJsonResponse(res: Response, defaultError: string): Promise<any> {
   const text = await res.text();
   if (!text) {
-    throw new Error(`${defaultError} (Status: ${res.status} - Empty response. Ensure FastAPI backend is running on http://127.0.0.1:8000)`);
+    throw new Error(`${defaultError} (Status: ${res.status} — Empty response. Ensure backend service is running.)`);
   }
   try {
     return JSON.parse(text);
   } catch {
     throw new Error(`${defaultError} (Status: ${res.status}): ${text.slice(0, 150)}`);
   }
+}
+
+function formatUserError(err: any, fallback: string): string {
+  const msg = err?.message || "";
+  if (err instanceof TypeError && /fetch|network/i.test(msg)) {
+    return "Cannot connect to backend service. Please verify the KONE Recognition Studio backend is running.";
+  }
+  return msg || fallback;
 }
 
 type WorkflowStep = "upload" | "review_photos" | "review_groups" | "preview";
@@ -30,6 +37,7 @@ export function CreatePresentation() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [session, setSession] = useState<PhotoMatchingSessionResponse | null>(null);
   const [awardGroups, setAwardGroups] = useState<AwardGroup[]>([]);
+  const [previewResult, setPreviewResult] = useState<DynamicGenerationResponse | null>(null);
   const [generationResult, setGenerationResult] = useState<DynamicGenerationResponse | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"all" | "attention" | "unmatched">("all");
@@ -45,7 +53,7 @@ export function CreatePresentation() {
 
   useEffect(() => {
     // Load available Template Mimic configurations
-    fetch(`${API_BASE}/api/templates/mimic`)
+    fetch(resolveApiUrl("/api/templates/mimic"))
       .then((res) => res.json())
       .then((data) => {
         if (Array.isArray(data)) {
@@ -97,7 +105,7 @@ export function CreatePresentation() {
     }
 
     try {
-      const res = await fetch(`${API_BASE}/api/photos/process-dataset`, {
+      const res = await fetch(resolveApiUrl("/api/photos/process-dataset"), {
         method: "POST",
         body: formData,
       });
@@ -108,7 +116,7 @@ export function CreatePresentation() {
       setSession(data);
       setStep("review_photos");
     } catch (err: any) {
-      setErrorMsg(err.message);
+      setErrorMsg(formatUserError(err, "Failed to process dataset."));
     } finally {
       setIsProcessing(false);
     }
@@ -121,7 +129,7 @@ export function CreatePresentation() {
   ) => {
     if (!session) return;
     try {
-      const res = await fetch(`${API_BASE}/api/photos/${session.session_id}/resolve`, {
+      const res = await fetch(resolveApiUrl(`/api/photos/${session.session_id}/resolve`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -156,7 +164,7 @@ export function CreatePresentation() {
     setIsProcessing(true);
     setErrorMsg(null);
     try {
-      const res = await fetch(`${API_BASE}/api/photos/${session.session_id}/finalize`, {
+      const res = await fetch(resolveApiUrl(`/api/photos/${session.session_id}/finalize`), {
         method: "POST",
       });
       const data = await parseJsonResponse(res, "Cannot finalize dataset");
@@ -190,23 +198,47 @@ export function CreatePresentation() {
     }
   };
 
+  const handlePreviewPresentation = async () => {
+    if (!session) return;
+    setIsProcessing(true);
+    setErrorMsg(null);
+    setGenerationResult(null);
+    try {
+      const queryParam = generationMode === "template" && selectedTemplateId ? `?template_id=${encodeURIComponent(selectedTemplateId)}` : "";
+      const res = await fetch(resolveApiUrl(`/api/photos/${session.session_id}/preview-presentation${queryParam}`), {
+        method: "POST",
+      });
+      const data = await parseJsonResponse(res, "Failed to preview presentation");
+      if (!res.ok) {
+        throw new Error(data.detail || "Failed to preview presentation.");
+      }
+      setPreviewResult(data);
+      setStep("preview");
+    } catch (err: any) {
+      setErrorMsg(formatUserError(err, "Failed to generate preview."));
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
   const handleGeneratePresentation = async () => {
     if (!session) return;
     setIsProcessing(true);
     setErrorMsg(null);
     try {
       const queryParam = generationMode === "template" && selectedTemplateId ? `?template_id=${encodeURIComponent(selectedTemplateId)}` : "";
-      const res = await fetch(`${API_BASE}/api/photos/${session.session_id}/generate-presentation${queryParam}`, {
+      const res = await fetch(resolveApiUrl(`/api/photos/${session.session_id}/generate-presentation${queryParam}`), {
         method: "POST",
       });
-      const data = await parseJsonResponse(res, "Failed to generate dynamic presentation");
+      const data = await parseJsonResponse(res, "Failed to export presentation");
       if (!res.ok) {
-        throw new Error(data.detail || "Failed to generate dynamic presentation.");
+        throw new Error(data.detail || "Failed to export presentation.");
       }
       setGenerationResult(data);
+      setPreviewResult(data);
       setStep("preview");
     } catch (err: any) {
-      setErrorMsg(err.message);
+      setErrorMsg(formatUserError(err, "Failed to export presentation."));
     } finally {
       setIsProcessing(false);
     }
@@ -522,7 +554,7 @@ export function CreatePresentation() {
                       <td className="px-4 py-3">
                         {match.assigned_file ? (
                           <img
-                            src={match.assigned_file.preview_url}
+                            src={resolveApiUrl(match.assigned_file.preview_url)}
                             alt={match.employee_name}
                             className="w-12 h-12 object-cover rounded border border-gray-300"
                           />
@@ -725,11 +757,11 @@ export function CreatePresentation() {
             </button>
             <div className="flex gap-3">
               <button
-                onClick={handleGeneratePresentation}
+                onClick={handlePreviewPresentation}
                 disabled={isProcessing}
                 className="px-5 py-2.5 bg-blue-600 text-white rounded font-semibold text-sm hover:bg-blue-700 disabled:opacity-50"
               >
-                {isProcessing ? "Processing..." : "Preview Presentation Slides →"}
+                {isProcessing ? "Rendering Preview..." : "Preview Presentation Slides →"}
               </button>
             </div>
           </div>
@@ -737,23 +769,32 @@ export function CreatePresentation() {
       )}
 
       {/* STEP 4: PREVIEW & DOWNLOAD */}
-      {step === "preview" && generationResult && (
+      {step === "preview" && (previewResult || generationResult) && (() => {
+        const activeResult = generationResult || previewResult!;
+        const isExported = Boolean(generationResult && generationResult.can_download && generationResult.download_url);
+        return (
         <div className="space-y-6">
           <div className="bg-white p-6 rounded-lg shadow border border-gray-200 flex flex-col md:flex-row md:items-center md:justify-between">
             <div>
               <div className="flex items-center gap-2">
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
-                  ✓ Verified Ready for Download
-                </span>
+                {isExported ? (
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
+                    ✓ Exported & Ready for Download
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
+                    Temporary Preview (Not Saved to History)
+                  </span>
+                )}
                 <span className="text-xs text-gray-500 font-mono">
-                  ID: {generationResult.generation_id.slice(0, 8)}...
+                  ID: {activeResult.generation_id.slice(0, 8)}...
                 </span>
               </div>
               <h2 className="text-xl font-bold text-gray-900 mt-2">
-                Recognition Presentation Ready
+                {isExported ? "Recognition Presentation Ready" : "Populated Presentation Preview"}
               </h2>
               <p className="text-sm text-gray-500 mt-1">
-                {generationResult.slide_count} slides generated across {generationResult.award_categories_count} award categories for {generationResult.total_employees} recognized employees.
+                {activeResult.slide_count} slides across {activeResult.award_categories_count} award categories for {activeResult.total_employees} recognized employees.
               </p>
             </div>
 
@@ -764,24 +805,34 @@ export function CreatePresentation() {
               >
                 Review Groups
               </button>
-              <a
-                href={generationResult.download_url}
-                download
-                className="px-6 py-2.5 bg-blue-600 text-white rounded font-semibold text-sm hover:bg-blue-700 inline-flex items-center gap-2"
-              >
-                <span>Download Editable PPTX</span>
-              </a>
+              {isExported ? (
+                <a
+                  href={resolveApiUrl(generationResult!.download_url)}
+                  download
+                  className="px-6 py-2.5 bg-green-600 text-white rounded font-semibold text-sm hover:bg-green-700 inline-flex items-center gap-2"
+                >
+                  <span>Download Editable PPTX</span>
+                </a>
+              ) : (
+                <button
+                  onClick={handleGeneratePresentation}
+                  disabled={isProcessing}
+                  className="px-6 py-2.5 bg-blue-600 text-white rounded font-semibold text-sm hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {isProcessing ? "Exporting PPTX..." : "Generate & Export Editable PPTX →"}
+                </button>
+              )}
             </div>
           </div>
 
           {/* Rendered Slide Previews */}
-          {generationResult.rendered_slide_urls.length > 0 && (
+          {activeResult.rendered_slide_urls.length > 0 && (
             <div className="bg-white p-6 rounded-lg shadow border border-gray-200">
               <h3 className="text-base font-bold text-gray-900 mb-4">Generated Slide Previews</h3>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {generationResult.rendered_slide_urls.map((url: string, sIdx: number) => (
+                {activeResult.rendered_slide_urls.map((url: string, sIdx: number) => (
                   <div key={url} className="border rounded shadow-sm overflow-hidden bg-gray-50">
-                    <img src={url} alt={`Slide ${sIdx + 1}`} className="w-full h-auto object-cover border-b" />
+                    <img src={resolveApiUrl(url)} alt={`Slide ${sIdx + 1}`} className="w-full h-auto object-cover border-b" />
                     <div className="p-2 text-xs font-semibold text-gray-600 text-center">
                       Slide {sIdx + 1}
                     </div>
@@ -791,7 +842,8 @@ export function CreatePresentation() {
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

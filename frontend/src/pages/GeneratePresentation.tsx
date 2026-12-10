@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { FileUpload } from "../components/FileUpload";
+import { resolveApiUrl } from "../config/api";
 import {
   ExcelValidationResponse,
   TemplateInspectionResponse,
@@ -312,7 +313,7 @@ export function GeneratePresentation() {
 
           <div className="pt-2 flex justify-end">
             <a
-              href={`http://127.0.0.1:8000${genResponse.download_url}`}
+              href={resolveApiUrl(genResponse.download_url)}
               download
               className="inline-flex items-center justify-center gap-2 rounded-md bg-emerald-600 px-5 py-2 text-sm font-semibold text-white shadow-xs hover:bg-emerald-700 transition-colors"
             >

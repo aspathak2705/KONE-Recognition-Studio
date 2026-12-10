@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { Plus, Award, UploadCloud, Users, Sparkles, History, Download, Eye, RefreshCw, AlertCircle, FileText } from "lucide-react";
 import { PresentationHistoryItem, PresentationHistoryResponse } from "../types/presentation_history";
+import { resolveApiUrl } from "../config/api";
 
 interface DashboardProps {
   onNavigateToCreate: () => void;
@@ -16,7 +17,7 @@ export function Dashboard({ onNavigateToCreate }: DashboardProps) {
     setIsLoading(true);
     setErrorMsg(null);
     try {
-      const res = await fetch("http://127.0.0.1:8000/api/generations/history");
+      const res = await fetch(resolveApiUrl("/api/generations/history"));
       if (!res.ok) {
         throw new Error(`Failed to load history (Status: ${res.status})`);
       }
@@ -191,7 +192,7 @@ export function Dashboard({ onNavigateToCreate }: DashboardProps) {
 
                   {item.can_download ? (
                     <a
-                      href={`http://127.0.0.1:8000${item.download_url}`}
+                      href={resolveApiUrl(item.download_url)}
                       download
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-primary text-xs font-semibold text-primary-foreground hover:bg-primary/90 shadow-xs transition-colors cursor-pointer"
                     >
@@ -234,7 +235,7 @@ export function Dashboard({ onNavigateToCreate }: DashboardProps) {
                 {previewItem.rendered_slide_urls.map((url, idx) => (
                   <div key={url} className="border border-border rounded shadow-xs overflow-hidden bg-muted/20">
                     <img
-                      src={`http://127.0.0.1:8000${url}`}
+                      src={resolveApiUrl(url)}
                       alt={`Slide ${idx + 1}`}
                       className="w-full h-auto object-cover border-b border-border"
                     />
@@ -255,7 +256,7 @@ export function Dashboard({ onNavigateToCreate }: DashboardProps) {
               </button>
               {previewItem.can_download && (
                 <a
-                  href={`http://127.0.0.1:8000${previewItem.download_url}`}
+                  href={resolveApiUrl(previewItem.download_url)}
                   download
                   className="px-4 py-2 rounded-md bg-primary text-xs font-semibold text-primary-foreground hover:bg-primary/90"
                 >

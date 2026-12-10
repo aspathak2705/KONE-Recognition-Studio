@@ -80,6 +80,7 @@ class TemplateAwareAdapter:
         session_id: str,
         employees: List[EmployeePhotoMatch],
         template_config: TemplateMimicConfig,
+        preview_only: bool = False,
     ) -> DynamicGenerationResponse:
         if not employees:
             raise ValueError("Cannot render template presentation with empty employee records.")
@@ -146,25 +147,59 @@ class TemplateAwareAdapter:
             closing_cfg = template_config.slides[closing_layout_idx]
             cls._render_closing_slide(final_prs, blank_layout, closing_cfg, template_config)
 
-        # Step D: Save output presentation (or skip saving to permanent outputs if in preview mode)
+        # Step D: Geometry validation
+        from app.services.dynamic_presentation_service import DynamicPresentationService
+        from app.services.pptx_renderer import PptxRenderer
+        findings = DynamicPresentationService._validate_presentation_geometry(final_prs)
+        now_iso = datetime.datetime.utcnow().isoformat()
+        has_critical_error = any(f.severity == "ERROR" for f in findings)
+
+        if preview_only:
+            DynamicPresentationService._cleanup_stale_previews()
+            preview_root = settings.PREVIEWS_DIR / generation_id
+            preview_root.mkdir(parents=True, exist_ok=True)
+            temp_pptx_path = preview_root / f"{generation_id}.pptx"
+            final_prs.save(str(temp_pptx_path))
+
+            render_dir = preview_root / "renders"
+            rendered_paths = PptxRenderer.render_presentation_slides(temp_pptx_path, render_dir, timeout_seconds=45)
+            try:
+                temp_pptx_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+            rendered_slide_urls = [
+                f"/api/photos/previews/{generation_id}/renders/{p.name}" for p in rendered_paths
+            ]
+            return DynamicGenerationResponse(
+                generation_id=generation_id,
+                session_id=session_id,
+                slide_count=len(final_prs.slides),
+                total_employees=len(employees),
+                award_categories_count=len(award_groups),
+                award_groups=award_groups,
+                download_url="",
+                pptx_path="",
+                is_valid=not has_critical_error,
+                validation_findings=findings,
+                rendered_slide_urls=rendered_slide_urls,
+                delivery_status="PREVIEW",
+                can_download=False,
+                created_at=now_iso,
+            )
+
+        # Step E: Save permanent output presentation
         settings.GENERATED_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
         out_filename = f"{generation_id}.pptx"
         dest_pptx_path = settings.GENERATED_OUTPUTS_DIR / out_filename
         final_prs.save(str(dest_pptx_path))
 
-        # Step E: Previews and geometry validation
-        from app.services.dynamic_presentation_service import DynamicPresentationService
-        findings = DynamicPresentationService._validate_presentation_geometry(final_prs)
-
-        from app.services.pptx_renderer import PptxRenderer
         render_dir = settings.GENERATED_OUTPUTS_DIR / f"renders_{generation_id}"
         rendered_paths = PptxRenderer.render_presentation_slides(dest_pptx_path, render_dir, timeout_seconds=45)
         rendered_slide_urls = [
             f"/api/generations/{generation_id}/renders/{p.name}" for p in rendered_paths
         ]
 
-        now_iso = datetime.datetime.utcnow().isoformat()
-        has_critical_error = any(f.severity == "ERROR" for f in findings)
         delivery_status = "BLOCKED" if has_critical_error else "READY"
 
         response = DynamicGenerationResponse(

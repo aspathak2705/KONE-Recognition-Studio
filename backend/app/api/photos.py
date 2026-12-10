@@ -162,17 +162,11 @@ def finalize_dataset(session_id: str):
     )
 
 
-@router.post("/{session_id}/generate-presentation")
-def generate_presentation_from_photo_session(
+def _execute_presentation_render(
     session_id: str,
-    template_id: Optional[str] = Query(None, description="Optional Template Mimic ID for template-aware rendering"),
+    template_id: Optional[str],
+    preview_only: bool,
 ):
-    """
-    Presentation Generator:
-    Supports:
-    1. Default Dynamic Mode (template-independent, algorithmically planned)
-    2. Template Mimic Mode (when template_id is supplied, renders via TemplateAwareAdapter)
-    """
     if not HEX_ID_PATTERN.match(session_id):
         raise HTTPException(status_code=400, detail="Invalid session identifier format.")
 
@@ -187,7 +181,6 @@ def generate_presentation_from_photo_session(
         )
 
     try:
-        # Route to TemplateAwareAdapter if template_id is provided
         if template_id:
             from app.services.template_mimic_service import TemplateMimicService
             from app.services.template_aware_adapter import TemplateAwareAdapter
@@ -200,19 +193,33 @@ def generate_presentation_from_photo_session(
                 session_id=session_id,
                 employees=session_res.employee_matches,
                 template_config=tpl_cfg,
+                preview_only=preview_only,
             )
 
-        # Default dynamic generation mode
         from app.services.dynamic_presentation_service import DynamicPresentationService
-        gen_res = DynamicPresentationService.generate_presentation_from_dataset(
+        return DynamicPresentationService.generate_presentation_from_dataset(
             session_id=session_id,
             employees=session_res.employee_matches,
+            preview_only=preview_only,
         )
-        return gen_res
     except HTTPException:
         raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Presentation generation failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Presentation rendering failed: {str(e)}")
+
+
+@router.post("/{session_id}/generate-presentation")
+def generate_presentation_from_photo_session(
+    session_id: str,
+    template_id: Optional[str] = Query(None, description="Optional Template Mimic ID for template-aware rendering"),
+):
+    """
+    Final Export Presentation Generator:
+    Creates permanent PPTX artifact and persists presentation history entry.
+    """
+    return _execute_presentation_render(session_id=session_id, template_id=template_id, preview_only=False)
 
 
 @router.post("/{session_id}/preview-presentation")
@@ -221,9 +228,25 @@ def preview_presentation_from_photo_session(
     template_id: Optional[str] = Query(None, description="Optional Template Mimic ID for template-aware rendering"),
 ):
     """
-    Populated Presentation Preview Endpoint:
-    Uses the exact same rendering logic and pipeline output as final PPTX generation
-    to render slides and return real geometry findings & slide preview URLs prior to download.
+    Temporary Populated Presentation Preview Endpoint:
+    Uses the exact same rendering logic and pipeline output as final PPTX generation,
+    but isolates temporary renders and does NOT create permanent PPTX or history entries.
     """
-    return generate_presentation_from_photo_session(session_id=session_id, template_id=template_id)
+    return _execute_presentation_render(session_id=session_id, template_id=template_id, preview_only=True)
+
+
+@router.get("/previews/{preview_id}/renders/{filename}")
+def get_temporary_preview_slide(preview_id: str, filename: str):
+    """Safely serves temporary preview slide PNG images."""
+    if not HEX_ID_PATTERN.match(preview_id):
+        raise HTTPException(status_code=400, detail="Invalid preview identifier format.")
+
+    clean_filename = Path(filename).name
+    render_dir = (settings.PREVIEWS_DIR / preview_id / "renders").resolve()
+    target_path = (render_dir / clean_filename).resolve()
+
+    if not str(target_path).startswith(str(render_dir)) or not target_path.exists():
+        raise HTTPException(status_code=404, detail="Preview slide image not found.")
+
+    return FileResponse(path=target_path, media_type="image/png")
 

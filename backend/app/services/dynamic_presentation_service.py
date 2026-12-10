@@ -46,6 +46,7 @@ class DynamicPresentationService:
         cls,
         session_id: str,
         employees: List[EmployeePhotoMatch],
+        preview_only: bool = False,
     ) -> DynamicGenerationResponse:
         """
         Generates an enterprise-grade recognition deck dynamically without templates.
@@ -85,17 +86,54 @@ class DynamicPresentationService:
         # Step 4: Create Closing Slide
         cls._create_closing_slide(prs, blank_layout)
 
-        # Step 5: Save PPTX File
+        # Step 5: Verify Geometry
+        findings = cls._validate_presentation_geometry(prs)
+        now_iso = datetime.datetime.utcnow().isoformat()
+        has_critical_error = any(f.severity == "ERROR" for f in findings)
+
+        from app.services.pptx_renderer import PptxRenderer
+
+        if preview_only:
+            cls._cleanup_stale_previews()
+            preview_root = settings.PREVIEWS_DIR / generation_id
+            preview_root.mkdir(parents=True, exist_ok=True)
+            temp_pptx_path = preview_root / f"{generation_id}.pptx"
+            prs.save(str(temp_pptx_path))
+
+            render_dir = preview_root / "renders"
+            rendered_paths = PptxRenderer.render_presentation_slides(temp_pptx_path, render_dir, timeout_seconds=45)
+            try:
+                temp_pptx_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+            rendered_slide_urls = [
+                f"/api/photos/previews/{generation_id}/renders/{p.name}" for p in rendered_paths
+            ]
+            return DynamicGenerationResponse(
+                generation_id=generation_id,
+                session_id=session_id,
+                slide_count=len(prs.slides),
+                total_employees=len(employees),
+                award_categories_count=len(award_groups),
+                award_groups=award_groups,
+                download_url="",
+                pptx_path="",
+                is_valid=not has_critical_error,
+                validation_findings=findings,
+                rendered_slide_urls=rendered_slide_urls,
+                delivery_status="PREVIEW",
+                can_download=False,
+                created_at=now_iso,
+            )
+
+        # Step 6: Save Permanent PPTX File
         settings.GENERATED_OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
         out_filename = f"{generation_id}.pptx"
         dest_pptx_path = settings.GENERATED_OUTPUTS_DIR / out_filename
         prs.save(str(dest_pptx_path))
 
-        # Step 6: Verify Geometry
-        findings = cls._validate_presentation_geometry(prs)
-
         # Step 7: Render Slide Previews (using isolated COM worker if available)
-        from app.services.pptx_renderer import PptxRenderer
         render_dir = settings.GENERATED_OUTPUTS_DIR / f"renders_{generation_id}"
         rendered_paths = PptxRenderer.render_presentation_slides(dest_pptx_path, render_dir, timeout_seconds=45)
         rendered_slide_urls = [
@@ -103,8 +141,6 @@ class DynamicPresentationService:
         ]
 
         # Step 8: Persist Generation Metadata
-        now_iso = datetime.datetime.utcnow().isoformat()
-        has_critical_error = any(f.severity == "ERROR" for f in findings)
         delivery_status = "BLOCKED" if has_critical_error else "READY"
         can_download = not has_critical_error
 
@@ -142,6 +178,22 @@ class DynamicPresentationService:
         atomic_write_json(job_meta_path, meta_data)
 
         return response
+
+    @classmethod
+    def _cleanup_stale_previews(cls, max_age_seconds: int = 3600) -> None:
+        import shutil
+        import time
+        previews_dir = settings.PREVIEWS_DIR
+        if not previews_dir.exists():
+            return
+        now = time.time()
+        for entry in previews_dir.iterdir():
+            if entry.is_dir():
+                try:
+                    if (now - entry.stat().st_mtime) > max_age_seconds:
+                        shutil.rmtree(entry, ignore_errors=True)
+                except OSError:
+                    pass
 
     @classmethod
     def _create_cover_slide(cls, prs, layout, total_employees: int):
