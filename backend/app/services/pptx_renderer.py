@@ -113,6 +113,23 @@ elif action == "render":
 """
 
 
+def run_com_worker_cli(argv: List[str]) -> int:
+    """
+    Executes the PowerPoint COM worker in-process when invoked via `--com-worker`.
+    Allows frozen PyInstaller executables to isolate COM in a subprocess without
+    relying on `python -c`.
+    """
+    orig_argv = sys.argv
+    try:
+        sys.argv = ["com_worker"] + list(argv)
+        exec(compile(_POWERPOINT_WORKER_SCRIPT, "powerpoint_com_worker", "exec"), {"__name__": "__main__"})
+    except SystemExit as se:
+        return int(se.code) if isinstance(se.code, int) else 0
+    finally:
+        sys.argv = orig_argv
+    return 0
+
+
 class PptxRenderer:
     """
     Template-independent presentation renderer and visual verification service.
@@ -126,8 +143,13 @@ class PptxRenderer:
         if sys.platform != "win32":
             return False
         try:
+            cmd = (
+                [sys.executable, "--com-worker", "check"]
+                if getattr(sys, "frozen", False)
+                else [sys.executable, "-c", _POWERPOINT_WORKER_SCRIPT, "check"]
+            )
             res = subprocess.run(
-                [sys.executable, "-c", _POWERPOINT_WORKER_SCRIPT, "check"],
+                cmd,
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -165,18 +187,21 @@ class PptxRenderer:
         if sys.platform == "win32":
             try:
                 proc_timeout = timeout_seconds + 15
+                worker_args = [
+                    "render",
+                    str(pptx_path.resolve()),
+                    str(output_dir.resolve()),
+                    str(width),
+                    str(height),
+                    str(timeout_seconds),
+                ]
+                cmd = (
+                    [sys.executable, "--com-worker", *worker_args]
+                    if getattr(sys, "frozen", False)
+                    else [sys.executable, "-c", _POWERPOINT_WORKER_SCRIPT, *worker_args]
+                )
                 res = subprocess.run(
-                    [
-                        sys.executable,
-                        "-c",
-                        _POWERPOINT_WORKER_SCRIPT,
-                        "render",
-                        str(pptx_path.resolve()),
-                        str(output_dir.resolve()),
-                        str(width),
-                        str(height),
-                        str(timeout_seconds),
-                    ],
+                    cmd,
                     capture_output=True,
                     text=True,
                     timeout=proc_timeout,

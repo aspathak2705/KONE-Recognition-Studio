@@ -1,0 +1,51 @@
+{
+  "name": "kone-recognition-studio-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "KONE Recognition Studio Windows Desktop Application",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "build:frontend": "npm --prefix frontend run build",
+    "build:backend": "python -m PyInstaller --noconfirm backend/kone-backend.spec",
+    "dist:win": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.kone.recognitionstudio",
+    "productName": "KONE Recognition Studio",
+    "directories": {
+      "output": "dist-installer"
+    },
+    "files": [
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "backend/dist/kone-backend",
+        "to": "backend"
+      },
+      {
+        "from": "frontend/dist",
+        "to": "frontend"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}
