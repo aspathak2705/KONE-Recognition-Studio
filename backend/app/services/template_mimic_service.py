@@ -102,6 +102,35 @@ class TemplateMimicService:
             if bg_color_rgb:
                 all_colors[bg_color_rgb] += 1
 
+            # Extract non-placeholder static shapes from Slide Master and Slide Layout
+            # (e.g. corporate logos, header bars, watermarks) so they are preserved behind slide shapes.
+            inherited_shapes = []
+            try:
+                layout = getattr(slide, "slide_layout", None)
+                if layout is not None:
+                    show_master = slide._element.get("showMasterSp", "1") != "0"
+                    layout_show_master = layout._element.get("showMasterSp", "1") != "0"
+                    master = getattr(layout, "slide_master", None)
+                    if show_master and layout_show_master and master is not None:
+                        for m_shape in master.shapes:
+                            if not getattr(m_shape, "is_placeholder", False):
+                                inherited_shapes.append(m_shape)
+                    if show_master:
+                        for l_shape in layout.shapes:
+                            if not getattr(l_shape, "is_placeholder", False):
+                                inherited_shapes.append(l_shape)
+            except Exception:
+                pass
+
+            for m_shape in inherited_shapes:
+                elem = cls._analyze_shape(m_shape, slide_idx, shape_idx, assets_dir=assets_dir)
+                if elem:
+                    elem.role = RoleCandidate.STATIC
+                    elem.capabilities = [ElementCapability.IMMUTABLE]
+                    elem.confidence_score = 1.0
+                    elements.append(elem)
+                    shape_idx += 1
+
             for shape in slide.shapes:
                 elem = cls._analyze_shape(shape, slide_idx, shape_idx, assets_dir=assets_dir)
                 if elem:
@@ -305,7 +334,21 @@ class TemplateMimicService:
                         f.write(shape.image.blob)
                     image_asset_path = str(asset_file)
                 except Exception:
-                    pass
+                    # Fallback for vector SVG blips (<asvg:svgBlip r:embed="..."/>) or other embedded rels
+                    try:
+                        rids = shape._element.xpath('.//*[local-name()="svgBlip"]/@*[local-name()="embed"]')
+                        if not rids:
+                            rids = shape._element.xpath('.//*[local-name()="blip"]/@*[local-name()="embed"]')
+                        if rids and hasattr(shape, "part") and rids[0] in shape.part.rels:
+                            target_part = shape.part.rels[rids[0]].target_part
+                            partname = str(getattr(target_part, "partname", ""))
+                            ext = Path(partname).suffix.lstrip(".") or "svg"
+                            asset_file = assets_dir / f"s{slide_idx}_e{shape_idx}_{getattr(shape, 'shape_id', shape_idx)}.{ext}"
+                            with open(asset_file, "wb") as f:
+                                f.write(target_part.blob)
+                            image_asset_path = str(asset_file)
+                    except Exception:
+                        pass
             # Small heuristic: Is this picture large enough to be an avatar/photo frame or just a tiny icon?
             role = RoleCandidate.REPLACEABLE_IMAGE if (width >= 0.8 and height >= 0.8) else RoleCandidate.STATIC
             return VisualElementConfig(
@@ -523,6 +566,72 @@ class TemplateMimicService:
                         is_repeating_unit=len(containers) > 1,
                     )
                 )
+
+        # Fallback: pair unclustered images with nearest unclustered text label
+        # when template cards don't have an enclosing rectangle shape.
+        clustered_ids = {eid for cl in clusters for eid in cl.element_ids}
+        candidate_images = [
+            e
+            for e in elements
+            if e.element_id not in clustered_ids
+            and e.role != RoleCandidate.STATIC
+            and e.element_type == ElementType.IMAGE
+            and not (e.width_in >= slide_w * 0.85 and e.height_in >= slide_h * 0.85)
+            and e.width_in >= 0.5
+            and e.height_in >= 0.5
+        ]
+        candidate_texts = [
+            e
+            for e in elements
+            if e.element_id not in clustered_ids
+            and e.role != RoleCandidate.STATIC
+            and e.element_type == ElementType.TEXT
+            and not (e.top_in < 0.9 and e.width_in > 4.0)
+            and not (e.top_in > slide_h - 0.7)
+        ]
+
+        if len(candidate_images) >= 2 and candidate_texts:
+            paired_pairs: List[tuple[VisualElementConfig, VisualElementConfig]] = []
+            used_text_ids = set()
+            # Sort images top-to-bottom, left-to-right
+            candidate_images.sort(key=lambda im: (round(im.top_in / 1.5), im.left_in))
+            for img in candidate_images:
+                img_cx = img.left_in + img.width_in / 2.0
+                img_bottom = img.top_in + img.height_in
+                best_txt = None
+                best_dist = float("inf")
+                for txt in candidate_texts:
+                    if txt.element_id in used_text_ids:
+                        continue
+                    txt_cx = txt.left_in + txt.width_in / 2.0
+                    dx = abs(img_cx - txt_cx)
+                    # Text is typically directly below or slightly beside the photo
+                    dy = txt.top_in - img_bottom
+                    if dx <= 2.2 and -0.6 <= dy <= 2.2:
+                        dist = dx + abs(dy)
+                        if dist < best_dist:
+                            best_dist = dist
+                            best_txt = txt
+                if best_txt is not None:
+                    used_text_ids.add(best_txt.element_id)
+                    paired_pairs.append((img, best_txt))
+
+            if len(paired_pairs) >= 2:
+                base_idx = len(clusters)
+                for offset, (img, txt) in enumerate(paired_pairs):
+                    min_l = min(img.left_in, txt.left_in)
+                    min_t = min(img.top_in, txt.top_in)
+                    max_r = max(img.left_in + img.width_in, txt.left_in + txt.width_in)
+                    max_b = max(img.top_in + img.height_in, txt.top_in + txt.height_in)
+                    clusters.append(
+                        ContentCluster(
+                            cluster_id=f"cluster_{base_idx + offset}",
+                            bounding_box_in=[min_l, min_t, max_r - min_l, max_b - min_t],
+                            element_ids=[img.element_id, txt.element_id],
+                            suggested_role="RECORD_CARD",
+                            is_repeating_unit=True,
+                        )
+                    )
 
         return clusters
 

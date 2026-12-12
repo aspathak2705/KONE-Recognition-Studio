@@ -119,9 +119,10 @@ class TemplateAwareAdapter:
         final_prs.slide_height = Inches(template_config.slide_height_in)
         blank_layout = final_prs.slide_layouts[6]
 
-        # Step A: Render Cover Slide (using cover_layout_idx)
-        cover_cfg = template_config.slides[cover_layout_idx] if cover_layout_idx < len(template_config.slides) else template_config.slides[0]
-        cls._render_cover_slide(final_prs, blank_layout, cover_cfg, template_config, len(employees))
+        # Step A: Render Cover Slide (only when a dedicated cover layout exists)
+        if cover_layout_idx is not None:
+            cover_cfg = template_config.slides[cover_layout_idx] if cover_layout_idx < len(template_config.slides) else template_config.slides[0]
+            cls._render_cover_slide(final_prs, blank_layout, cover_cfg, template_config, len(employees))
 
         # Step B: Render Content Slides by Group
         award_groups = group_employees_by_award(employees)
@@ -269,14 +270,16 @@ class TemplateAwareAdapter:
     @classmethod
     def _classify_template_layouts(
         cls, config: TemplateMimicConfig
-    ) -> Tuple[int, int, Optional[int]]:
+    ) -> Tuple[int, Optional[int], Optional[int]]:
         """
         Identifies most suitable layout indices for (Content, Cover, Closing).
         Honors explicit user configuration (layout_role) or applies generic visual heuristic.
         """
         slide_count = len(config.slides)
         if slide_count == 1:
-            return 0, 0, None
+            if config.slides[0].layout_role == "COVER":
+                return 0, 0, None
+            return 0, None, None
 
         # Check for explicitly configured layout roles
         explicit_cover = None
@@ -442,14 +445,33 @@ class TemplateAwareAdapter:
             # 2. Render cards using template's content clusters
             clusters = layout_cfg.content_clusters
             elem_map = {e.element_id: e for e in layout_cfg.elements}
+            offsets = cls._compute_balanced_cluster_offsets(
+                clusters=clusters,
+                used_count=min(count_on_slide, len(clusters)),
+                slide_w_in=template_config.slide_width_in,
+            )
 
             for card_idx, emp in enumerate(slice_employees):
                 if card_idx < len(clusters):
                     cluster = clusters[card_idx]
+                    dx = offsets.get(card_idx, 0.0)
+                    render_elem_map = elem_map
+                    if abs(dx) > 1e-3:
+                        bx, by, bw, bh = cluster.bounding_box_in
+                        cluster = cluster.model_copy(
+                            update={"bounding_box_in": [bx + dx, by, bw, bh]}
+                        )
+                        render_elem_map = dict(elem_map)
+                        for eid in cluster.element_ids:
+                            orig_e = render_elem_map.get(eid)
+                            if orig_e is not None:
+                                render_elem_map[eid] = orig_e.model_copy(
+                                    update={"left_in": orig_e.left_in + dx}
+                                )
                     cls._render_cluster_card(
                         slide=slide,
                         cluster=cluster,
-                        elem_map=elem_map,
+                        elem_map=render_elem_map,
                         emp=emp,
                         session_dir=session_dir,
                         template_config=template_config,
@@ -467,6 +489,60 @@ class TemplateAwareAdapter:
                     )
 
     @classmethod
+    def _compute_balanced_cluster_offsets(
+        cls,
+        clusters: list,
+        used_count: int,
+        slide_w_in: float,
+    ) -> Dict[int, float]:
+        """
+        Horizontally centers partially filled rows of repeating clusters within
+        the full row span of the template, keeping full rows and single-column lists unchanged.
+        """
+        offsets: Dict[int, float] = {}
+        if not clusters or used_count <= 0 or used_count >= len(clusters):
+            return offsets
+
+        # Group all clusters into visual rows by vertical top coordinate
+        rows: List[List[int]] = []
+        for idx, cl in enumerate(clusters):
+            top_in = cl.bounding_box_in[1]
+            placed = False
+            for row in rows:
+                ref_top = clusters[row[0]].bounding_box_in[1]
+                if abs(top_in - ref_top) <= 1.2:
+                    row.append(idx)
+                    placed = True
+                    break
+            if not placed:
+                rows.append([idx])
+
+        for row in rows:
+            used_in_row = [i for i in row if i < used_count]
+            if not used_in_row or len(used_in_row) >= len(row):
+                continue
+
+            all_left = min(clusters[i].bounding_box_in[0] for i in row)
+            all_right = max(clusters[i].bounding_box_in[0] + clusters[i].bounding_box_in[2] for i in row)
+            all_center = (all_left + all_right) / 2.0
+
+            used_left = min(clusters[i].bounding_box_in[0] for i in used_in_row)
+            used_right = max(clusters[i].bounding_box_in[0] + clusters[i].bounding_box_in[2] for i in used_in_row)
+            used_center = (used_left + used_right) / 2.0
+
+            dx = all_center - used_center
+            # Keep shifted elements inside slide bounds
+            if used_left + dx < 0.1:
+                dx = 0.1 - used_left
+            if used_right + dx > slide_w_in - 0.1:
+                dx = (slide_w_in - 0.1) - used_right
+
+            for i in used_in_row:
+                offsets[i] = dx
+
+        return offsets
+
+    @classmethod
     def _render_header_text(
         cls,
         slide,
@@ -482,9 +558,20 @@ class TemplateAwareAdapter:
         tf = tb.text_frame
         tf.word_wrap = True
         p = tf.paragraphs[0]
-        p.text = category_name.upper()
+        header_text = category_name.upper()
+        p.text = header_text
+        align = _parse_alignment(elem.text_style.alignment) if elem.text_style else None
+        if align is not None:
+            p.alignment = align
         p.font.name = (elem.text_style and elem.text_style.font_name) or template_config.theme.primary_font or "Segoe UI"
-        p.font.size = Pt((elem.text_style and elem.text_style.font_size_pt) or 22.0)
+        base_size = (elem.text_style and elem.text_style.font_size_pt) or 22.0
+        # Auto-fit header font size so longer category names stay within the header box height
+        if header_text and elem.width_in > 0:
+            est_single_line_pt = (elem.width_in * 72.0) / (len(header_text) * 0.62)
+            fitted_size = min(base_size, max(16.0, est_single_line_pt))
+        else:
+            fitted_size = base_size
+        p.font.size = Pt(fitted_size)
         p.font.bold = True
         p.font.color.rgb = _hex_to_rgb(elem.text_style and elem.text_style.color_rgb) or _hex_to_rgb(template_config.theme.primary_color_rgb) or RGBColor(0, 47, 108)
 
@@ -495,6 +582,66 @@ class TemplateAwareAdapter:
             p2.font.color.rgb = RGBColor(100, 116, 139)
 
     @classmethod
+    def _add_svg_picture(
+        cls,
+        slide,
+        svg_path: Path,
+        left_in: float,
+        top_in: float,
+        width_in: float,
+        height_in: float,
+        rotation: float = 0.0,
+    ):
+        """Embeds a native vector SVG picture (<asvg:svgBlip>) onto a slide."""
+        try:
+            from lxml import etree
+            from pptx.opc.package import Part
+            from pptx.opc.packuri import PackURI
+            from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+
+            svg_bytes = svg_path.read_bytes()
+            partname = PackURI(f"/ppt/media/svg_{uuid.uuid4().hex[:8]}.svg")
+            svg_part = Part(partname, "image/svg+xml", slide.part.package, svg_bytes)
+            r_id = slide.part.relate_to(svg_part, RT.IMAGE)
+
+            shape_id = len(slide.shapes) + 2
+            x_emu = int(Inches(left_in))
+            y_emu = int(Inches(top_in))
+            cx_emu = int(Inches(width_in))
+            cy_emu = int(Inches(height_in))
+            rot_attr = f' rot="{int(round(rotation * 60000))}"' if rotation else ""
+
+            pic_xml = f'''
+            <p:pic xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+                   xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                   xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <p:nvPicPr>
+                <p:cNvPr id="{shape_id}" name="SVG Image {shape_id}"/>
+                <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
+                <p:nvPr/>
+              </p:nvPicPr>
+              <p:blipFill>
+                <a:blip>
+                  <a:extLst>
+                    <a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}">
+                      <asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="{r_id}"/>
+                    </a:ext>
+                  </a:extLst>
+                </a:blip>
+                <a:stretch><a:fillRect/></a:stretch>
+              </p:blipFill>
+              <p:spPr>
+                <a:xfrm{rot_attr}><a:off x="{x_emu}" y="{y_emu}"/><a:ext cx="{cx_emu}" cy="{cy_emu}"/></a:xfrm>
+                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+              </p:spPr>
+            </p:pic>
+            '''
+            pic_el = etree.fromstring(pic_xml.encode("utf-8"))
+            slide.shapes._spTree.append(pic_el)
+        except Exception:
+            pass
+
+    @classmethod
     def _render_static_element(
         cls,
         slide,
@@ -503,15 +650,26 @@ class TemplateAwareAdapter:
     ):
         if elem.element_type == ElementType.IMAGE:
             if elem.image_asset_path and Path(elem.image_asset_path).exists():
-                pic = slide.shapes.add_picture(
-                    elem.image_asset_path,
-                    Inches(elem.left_in),
-                    Inches(elem.top_in),
-                    width=Inches(elem.width_in),
-                    height=Inches(elem.height_in),
-                )
-                if elem.rotation:
-                    pic.rotation = elem.rotation
+                if Path(elem.image_asset_path).suffix.lower() == ".svg":
+                    cls._add_svg_picture(
+                        slide=slide,
+                        svg_path=Path(elem.image_asset_path),
+                        left_in=elem.left_in,
+                        top_in=elem.top_in,
+                        width_in=elem.width_in,
+                        height_in=elem.height_in,
+                        rotation=elem.rotation or 0.0,
+                    )
+                else:
+                    pic = slide.shapes.add_picture(
+                        elem.image_asset_path,
+                        Inches(elem.left_in),
+                        Inches(elem.top_in),
+                        width=Inches(elem.width_in),
+                        height=Inches(elem.height_in),
+                    )
+                    if elem.rotation:
+                        pic.rotation = elem.rotation
             return
 
         if elem.element_type == ElementType.SHAPE:
@@ -618,7 +776,7 @@ class TemplateAwareAdapter:
             elif elem.role == RoleCandidate.REPLACEABLE_IMAGE or elem.element_type == ElementType.IMAGE:
                 image_elem = elem
 
-        # 1. Render container card box
+        # 1. Render container card box only when template has an explicit container shape
         if container_elem:
             shape = slide.shapes.add_shape(
                 _resolve_mso_shape(container_elem.auto_shape_type),
@@ -635,13 +793,6 @@ class TemplateAwareAdapter:
             line_color = _hex_to_rgb(container_elem.line_color_rgb) or RGBColor(226, 232, 240)
             shape.line.color.rgb = line_color
             shape.line.width = Pt(container_elem.line_width_pt or 1.0)
-        else:
-            # Bounding box fallback
-            bx, by, bw, bh = cluster.bounding_box_in
-            shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(bx), Inches(by), Inches(bw), Inches(bh))
-            shape.fill.solid()
-            shape.fill.fore_color.rgb = RGBColor(248, 250, 252)
-            shape.line.color.rgb = RGBColor(226, 232, 240)
 
         # 2. Render employee photo
         photo_disk_path = None
@@ -705,14 +856,35 @@ class TemplateAwareAdapter:
                 )
                 tf = tb.text_frame
                 tf.word_wrap = True
+                align = _parse_alignment(txt_elem.text_style.alignment) if txt_elem.text_style else None
                 p = tf.paragraphs[0]
                 p.text = val_to_render
+                if align is not None:
+                    p.alignment = align
                 p.font.name = (txt_elem.text_style and txt_elem.text_style.font_name) or font_name
                 default_size = 16.0 if idx == 0 else 11.0
                 p.font.size = Pt((txt_elem.text_style and txt_elem.text_style.font_size_pt) or default_size)
                 p.font.bold = True if idx == 0 else (txt_elem.text_style and txt_elem.text_style.bold)
                 color = _hex_to_rgb(txt_elem.text_style and txt_elem.text_style.color_rgb) or (primary_color if idx == 0 else RGBColor(100, 116, 139))
                 p.font.color.rgb = color
+
+                # When template card uses a single multi-line textbox without explicit target_field,
+                # include secondary details (designation / location / department) on the second line.
+                if (
+                    len(text_elements) == 1
+                    and not txt_elem.target_field
+                    and not cluster.field_mappings.get(txt_elem.element_id)
+                    and secondary_val
+                ):
+                    p2 = tf.add_paragraph()
+                    p2.text = secondary_val
+                    if align is not None:
+                        p2.alignment = align
+                    p2.font.name = (txt_elem.text_style and txt_elem.text_style.font_name) or font_name
+                    base_sz = (txt_elem.text_style and txt_elem.text_style.font_size_pt) or 13.0
+                    p2.font.size = Pt(max(9.0, base_sz - 2.0))
+                    p2.font.bold = False
+                    p2.font.color.rgb = RGBColor(100, 116, 139)
         else:
             # Fallback text area inside container
             bx, by, bw, bh = cluster.bounding_box_in
