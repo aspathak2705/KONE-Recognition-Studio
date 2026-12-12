@@ -245,12 +245,26 @@ class TemplateAwareAdapter:
         cls, record: Any, field_key: str
     ) -> Optional[str]:
         """
-        Generic content extraction: extracts field by key from dict or model object
-        without assuming fixed attribute names.
+        Generic content extraction: extracts field by key from dict, model attribute,
+        or dynamic extra_fields without assuming fixed Excel column names.
         """
         if isinstance(record, dict):
-            return str(record.get(field_key, "")) if record.get(field_key) is not None else None
-        return str(getattr(record, field_key, "")) if getattr(record, field_key, None) is not None else None
+            if record.get(field_key) is not None:
+                return str(record.get(field_key))
+            extra = record.get("extra_fields") or {}
+        else:
+            val = getattr(record, field_key, None)
+            if val is not None:
+                return str(val)
+            extra = getattr(record, "extra_fields", None) or {}
+
+        if isinstance(extra, dict):
+            if extra.get(field_key) is not None and str(extra.get(field_key)).strip():
+                return str(extra.get(field_key))
+            norm_key = field_key.strip().lower().replace("-", "_").replace(" ", "_")
+            if extra.get(norm_key) is not None and str(extra.get(norm_key)).strip():
+                return str(extra.get(norm_key))
+        return None
 
     @classmethod
     def _classify_template_layouts(

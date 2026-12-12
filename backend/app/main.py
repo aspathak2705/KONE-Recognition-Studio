@@ -24,8 +24,8 @@ if settings.BACKEND_CORS_ORIGINS:
 
 app.include_router(health_router)
 app.include_router(excel_router)
+app.include_router(template_mimic_router)
 app.include_router(templates_router)
 app.include_router(generation_router)
 app.include_router(photos_router)
-app.include_router(template_mimic_router)
 

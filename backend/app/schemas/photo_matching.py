@@ -34,6 +34,7 @@ class EmployeePhotoMatch(BaseModel):
     branch: Optional[str] = ""
     award_name: str
     normalized_name: str
+    extra_fields: Dict[str, str] = Field(default_factory=dict)
     match_status: PhotoMatchStatus
     assigned_file: Optional[PhotoFileMetadata] = None
     candidate_files: List[PhotoFileMetadata] = Field(default_factory=list)

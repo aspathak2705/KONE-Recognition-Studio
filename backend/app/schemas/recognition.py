@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 
 class RecognitionRecord(BaseModel):
@@ -8,6 +8,7 @@ class RecognitionRecord(BaseModel):
     designation: Optional[str] = ""
     branch: Optional[str] = ""
     award_name: str
+    extra_fields: Dict[str, str] = Field(default_factory=dict)
     is_valid: bool = True
     errors: List[str] = Field(default_factory=list)
 

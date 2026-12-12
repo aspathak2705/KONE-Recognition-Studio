@@ -345,10 +345,10 @@ export function CreatePresentation() {
       <div className="mb-6 flex flex-col md:flex-row md:items-center md:justify-between border-b pb-4">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">
-            KONE Recognition Studio — Dynamic Presentation Generator
+            KONE Recognition Studio — Presentation Generator
           </h1>
           <p className="mt-1 text-sm text-gray-500">
-            Template-free, data-driven recognition presentations with automatic photograph matching.
+            Select a presentation style or master template, then upload Excel data and employee photographs.
           </p>
         </div>
 
@@ -378,15 +378,150 @@ export function CreatePresentation() {
         </div>
       )}
 
-      {/* STEP 1: UPLOAD */}
+      {/* STEP 1: SELECT TEMPLATE, THEN UPLOAD EXCEL & PHOTOS */}
       {step === "upload" && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 bg-white p-6 rounded-lg shadow border border-gray-200">
+        <div className="space-y-6">
+          {/* 1. Select Presentation Style / Master Template FIRST */}
+          <div className="bg-white p-6 rounded-lg shadow border border-gray-200">
+            <h3 className="text-sm font-bold text-gray-900 uppercase tracking-wider mb-3">
+              1. Select Presentation Visual Style & Master Template
+            </h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <label
+                className={`flex items-start gap-3 p-4 rounded-lg border cursor-pointer transition ${
+                  generationMode === "default"
+                    ? "border-blue-600 bg-blue-50/50 ring-1 ring-blue-600"
+                    : "border-gray-200 hover:bg-gray-50"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="step1_generation_mode"
+                  value="default"
+                  checked={generationMode === "default"}
+                  onChange={() => setGenerationMode("default")}
+                  className="mt-1 text-blue-600"
+                />
+                <div>
+                  <div className="font-semibold text-gray-900 text-sm">Default Dynamic Layout</div>
+                  <div className="text-xs text-gray-500 mt-1">
+                    Algorithmically optimized cards, KONE standard corporate blue palette, automatic grid adaptation.
+                  </div>
+                </div>
+              </label>
+
+              <label
+                className={`flex items-start gap-3 p-4 rounded-lg border cursor-pointer transition ${
+                  generationMode === "template"
+                    ? "border-blue-600 bg-blue-50/50 ring-1 ring-blue-600"
+                    : "border-gray-200 hover:bg-gray-50"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="step1_generation_mode"
+                  value="template"
+                  checked={generationMode === "template"}
+                  onChange={() => setGenerationMode("template")}
+                  className="mt-1 text-blue-600"
+                />
+                <div className="w-full">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-gray-900 text-sm">Template Mimic Mode</span>
+                    {availableTemplates.length > 0 ? (
+                      <span className="text-[10px] font-bold uppercase tracking-wider bg-purple-100 text-purple-700 px-2 py-0.5 rounded">
+                        {availableTemplates.length} Available
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-amber-600 font-medium">Upload Required</span>
+                    )}
+                  </div>
+                  <div className="text-xs text-gray-500 mt-1">
+                    Inherit visual styles, typography, card shapes, and background from an uploaded master template.
+                  </div>
+
+                  {templatesError && (
+                    <div className="mt-2 p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">
+                      {templatesError}
+                    </div>
+                  )}
+
+                  {generationMode === "template" && (
+                    <div className="mt-3 space-y-2">
+                      <input
+                        type="file"
+                        ref={templateUploadInputRef}
+                        onChange={handleInlineTemplateUpload}
+                        accept=".pptx"
+                        className="hidden"
+                      />
+
+                      {availableTemplates.length > 0 ? (
+                        <>
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="block text-xs font-medium text-gray-700">
+                              Select Master Template:
+                            </label>
+                            <button
+                              type="button"
+                              disabled={isUploadingTemplate}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                templateUploadInputRef.current?.click();
+                              }}
+                              className="text-[11px] font-semibold text-blue-600 hover:underline disabled:opacity-50"
+                            >
+                              {isUploadingTemplate ? "Analyzing..." : "+ Upload New PPTX"}
+                            </button>
+                          </div>
+                          <select
+                            value={selectedTemplateId}
+                            onChange={(e) => {
+                              setSelectedTemplateId(e.target.value);
+                              localStorage.setItem("kone_selected_template_id", e.target.value);
+                            }}
+                            className="w-full text-xs border rounded p-1.5 bg-white text-gray-800"
+                          >
+                            {availableTemplates.map((t) => (
+                              <option key={t.template_id} value={t.template_id}>
+                                {t.name} ({t.aspect_ratio}, {t.slide_count} slides)
+                              </option>
+                            ))}
+                          </select>
+                        </>
+                      ) : (
+                        <div className="p-3 rounded border border-dashed border-blue-300 bg-white text-center space-y-2">
+                          <p className="text-xs text-gray-600">
+                            No saved templates found. Upload a master PowerPoint (.pptx) to analyze and use it right here.
+                          </p>
+                          <button
+                            type="button"
+                            disabled={isUploadingTemplate}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              templateUploadInputRef.current?.click();
+                            }}
+                            className="px-3 py-1.5 rounded bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-50"
+                          >
+                            {isUploadingTemplate ? "Analyzing Master PPTX..." : "Upload Master PPTX"}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </label>
+            </div>
+          </div>
+
+          {/* 2 & 3. Excel + Photo Folder Upload */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 bg-white p-6 rounded-lg shadow border border-gray-200">
           <div className="border border-dashed border-gray-300 rounded-lg p-6 text-center hover:border-blue-500 transition-colors">
             <h3 className="text-base font-semibold text-gray-800 mb-2">
-              1. Employee Recognition Excel (.xlsx)
+              2. Employee Recognition Excel (.xlsx)
             </h3>
             <p className="text-xs text-gray-500 mb-4">
-              Columns: Employee Name, Award Name (Required). Designation, Branch (Optional).
+              Supports any Excel column names (e.g., Recipient / Employee Name, Award / Category, Designation, Department, Location).
             </p>
             <input
               type="file"
@@ -411,7 +546,7 @@ export function CreatePresentation() {
 
           <div className="border border-dashed border-gray-300 rounded-lg p-6 text-center hover:border-blue-500 transition-colors">
             <h3 className="text-base font-semibold text-gray-800 mb-2">
-              2. Employee Photographs (Folder or ZIP)
+              3. Employee Photographs (Folder or ZIP)
             </h3>
             <p className="text-xs text-gray-500 mb-4">
               Select an entire directory of photos named "Employee Name.jpg/png" or a ZIP folder.
@@ -471,6 +606,7 @@ export function CreatePresentation() {
             >
               {isProcessing ? "Processing & Matching Photos..." : "Match Photos & Review →"}
             </button>
+          </div>
           </div>
         </div>
       )}
