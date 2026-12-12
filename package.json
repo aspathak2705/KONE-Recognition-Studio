@@ -6,7 +6,7 @@
   "main": "electron/main.cjs",
   "scripts": {
     "build:frontend": "npm --prefix frontend run build",
-    "build:backend": "python -m PyInstaller --noconfirm backend/kone-backend.spec",
+    "build:backend": "python -m PyInstaller --noconfirm --distpath backend/dist --workpath backend/build backend/kone-backend.spec",
     "dist:win": "electron-builder --win nsis"
   },
   "build": {
@@ -47,5 +47,9 @@
       "createStartMenuShortcut": true,
       "deleteAppDataOnUninstall": false
     }
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
   }
 }

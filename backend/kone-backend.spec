@@ -1,6 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_data_files
 
 block_cipher = None
 backend_dir = Path(SPECPATH).resolve()
@@ -9,7 +10,7 @@ a = Analysis(
     [str(backend_dir / "run_server.py")],
     pathex=[str(backend_dir)],
     binaries=[],
-    datas=[],
+    datas=collect_data_files("pptx"),
     hiddenimports=[
         "uvicorn.logging",
         "uvicorn.loops",

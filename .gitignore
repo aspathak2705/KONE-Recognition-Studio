@@ -73,5 +73,23 @@ generated/
 *report*.md
 !README.md
 
+# Desktop packaging, installers & compiled binaries
+dist-installer/
+backend/dist/
+backend/build/
+frontend/dist/
+*.exe
+*.blockmap
+latest.yml
+builder-debug.yml
+
+# Editor & temporary files
+.vscode/
+.idea/
+*.tmp
+*.bak
+.github/modernize/.runtime/
+
+
 
 

@@ -193,19 +193,21 @@ function createWindow() {
   });
 }
 
-app.whenReady().then(async () => {
-  try {
-    await startBackend();
-    createWindow();
-  } catch (err) {
-    stopBackend();
-    dialog.showErrorBox(
-      "KONE Recognition Studio — Startup Error",
-      `Failed to start local backend service:\n${err.message}`
-    );
-    app.quit();
-  }
-});
+if (gotLock) {
+  app.whenReady().then(async () => {
+    try {
+      await startBackend();
+      createWindow();
+    } catch (err) {
+      stopBackend();
+      dialog.showErrorBox(
+        "KONE Recognition Studio — Startup Error",
+        `Failed to start local backend service:\n${err.message}`
+      );
+      app.quit();
+    }
+  });
+}
 
 app.on("before-quit", () => {
   isQuitting = true;
