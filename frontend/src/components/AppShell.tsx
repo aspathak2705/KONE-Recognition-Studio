@@ -23,11 +23,11 @@ export function AppShell({ activeTab, setActiveTab, children, pageTitle }: AppSh
       <aside className="hidden md:flex fixed inset-y-0 left-0 z-20 w-64 flex-col border-r border-border bg-sidebar">
         {/* Brand Header */}
         <div className="flex h-16 items-center px-6 border-b border-sidebar-border gap-3">
-          <div className="flex h-9 items-center justify-center rounded-md bg-primary px-3 shadow-xs">
-            <span className="text-primary-foreground font-bold tracking-tight text-lg leading-none">
-              KONE
-            </span>
-          </div>
+          <img
+            src="./kone-logo.png"
+            alt="KONE"
+            className="h-8 w-auto rounded-sm object-contain shadow-xs"
+          />
           <span className="font-semibold text-sm tracking-tight text-foreground/90">
             Recognition Studio
           </span>
@@ -63,9 +63,11 @@ export function AppShell({ activeTab, setActiveTab, children, pageTitle }: AppSh
         <header className="sticky top-0 z-10 h-16 border-b border-border bg-background/80 backdrop-blur flex items-center px-6 justify-between">
           <div className="flex items-center gap-3">
             <div className="md:hidden flex items-center gap-2">
-              <div className="flex h-8 items-center justify-center rounded bg-primary px-2">
-                <span className="text-primary-foreground font-bold text-sm">KONE</span>
-              </div>
+              <img
+                src="./kone-logo.png"
+                alt="KONE"
+                className="h-7 w-auto rounded-sm object-contain"
+              />
             </div>
             <h1 className="text-lg font-semibold tracking-tight text-foreground">{pageTitle}</h1>
           </div>

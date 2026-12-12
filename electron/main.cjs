@@ -166,6 +166,7 @@ function createWindow() {
     minWidth: 1024,
     minHeight: 700,
     title: "KONE Recognition Studio",
+    icon: path.join(__dirname, "..", "build", "icon.ico"),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
